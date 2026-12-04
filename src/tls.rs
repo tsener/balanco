@@ -1,9 +1,12 @@
 //! Prepare verified frontend, upstream and management TLS before publication.
 use crate::{
     Error,
-    config::{Config, KeyExchange, Role, ServerTls},
+    config::{Config, KeyExchange, Role, ServerTls, SignatureAuthentication},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 use tokio_rustls::{
     TlsAcceptor, TlsConnector,
     rustls::{
@@ -23,7 +26,10 @@ pub struct ManagementTls {
     pub clients: Vec<(CertificateDer<'static>, String, Role)>,
 }
 // Used by both TLS builders; each leg has an explicit key-exchange policy.
-fn provider(policy: KeyExchange) -> Arc<rustls::crypto::CryptoProvider> {
+fn provider(
+    policy: KeyExchange,
+    authentication: SignatureAuthentication,
+) -> Arc<rustls::crypto::CryptoProvider> {
     use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
     let mut provider = default_provider();
     provider.kx_groups = match policy {
@@ -37,14 +43,60 @@ fn provider(policy: KeyExchange) -> Arc<rustls::crypto::CryptoProvider> {
         KeyExchange::HybridRequired => vec![kx_group::X25519MLKEM768],
         KeyExchange::PostQuantumRequired => vec![kx_group::MLKEM768],
     };
+    if authentication == SignatureAuthentication::MlDsaRequired {
+        provider.signature_verification_algorithms = mldsa_algorithms();
+    }
     Arc::new(provider)
 }
-fn versions(policy: KeyExchange) -> &'static [&'static rustls::SupportedProtocolVersion] {
+fn mldsa_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
+    static ALGORITHMS: OnceLock<rustls::crypto::WebPkiSupportedAlgorithms> = OnceLock::new();
+    *ALGORITHMS.get_or_init(|| {
+        let supported =
+            rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
+        let mapping: Vec<_> = supported
+            .mapping
+            .iter()
+            .filter(|(scheme, _)| {
+                matches!(
+                    scheme,
+                    rustls::SignatureScheme::ML_DSA_44
+                        | rustls::SignatureScheme::ML_DSA_65
+                        | rustls::SignatureScheme::ML_DSA_87
+                )
+            })
+            .copied()
+            .collect();
+        let all: Vec<_> = mapping
+            .iter()
+            .flat_map(|(_, algorithms)| algorithms.iter().copied())
+            .collect();
+        rustls::crypto::WebPkiSupportedAlgorithms {
+            all: Box::leak(all.into_boxed_slice()),
+            mapping: Box::leak(mapping.into_boxed_slice()),
+        }
+    })
+}
+const MLDSA_SCHEMES: [rustls::SignatureScheme; 3] = [
+    rustls::SignatureScheme::ML_DSA_44,
+    rustls::SignatureScheme::ML_DSA_65,
+    rustls::SignatureScheme::ML_DSA_87,
+];
+fn require_mldsa_signer(key: &dyn rustls::sign::SigningKey) -> Result<(), Error> {
+    if key.choose_scheme(&MLDSA_SCHEMES).is_none() {
+        return Err("ml_dsa_required needs an ML-DSA certificate and private key".into());
+    }
+    Ok(())
+}
+fn versions(
+    policy: KeyExchange,
+    authentication: SignatureAuthentication,
+) -> &'static [&'static rustls::SupportedProtocolVersion] {
     static TLS13_ONLY: [&rustls::SupportedProtocolVersion; 1] = [&rustls::version::TLS13];
     if matches!(
         policy,
         KeyExchange::HybridRequired | KeyExchange::PostQuantumRequired
-    ) {
+    ) || authentication == SignatureAuthentication::MlDsaRequired
+    {
         &TLS13_ONLY
     } else {
         rustls::DEFAULT_VERSIONS
@@ -92,12 +144,19 @@ impl rustls::server::ResolvesServerCert for CertificateResolver {
     }
 }
 
-fn certified_key(cert: &str, key: &str) -> Result<Arc<rustls::sign::CertifiedKey>, Error> {
+fn certified_key(
+    cert: &str,
+    key: &str,
+    authentication: SignatureAuthentication,
+) -> Result<Arc<rustls::sign::CertifiedKey>, Error> {
     let chain = certs(cert)?;
     let private_key = PrivateKeyDer::from_pem_file(key)?;
     let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key)?;
     let certified = rustls::sign::CertifiedKey::new(chain, signing_key);
     certified.keys_match()?;
+    if authentication == SignatureAuthentication::MlDsaRequired {
+        require_mldsa_signer(certified.key.as_ref())?;
+    }
     Ok(Arc::new(certified))
 }
 
@@ -116,7 +175,11 @@ pub fn ingress_server(
     server_with(tls, Some(identities), blocked)
 }
 
-pub fn memory_key(cert: &[u8], key: &[u8]) -> Result<Arc<rustls::sign::CertifiedKey>, Error> {
+pub fn memory_key(
+    cert: &[u8],
+    key: &[u8],
+    authentication: SignatureAuthentication,
+) -> Result<Arc<rustls::sign::CertifiedKey>, Error> {
     let chain = CertificateDer::pem_slice_iter(cert).collect::<Result<Vec<_>, _>>()?;
     if chain.is_empty() {
         return Err("empty certificate chain".into());
@@ -125,6 +188,9 @@ pub fn memory_key(cert: &[u8], key: &[u8]) -> Result<Arc<rustls::sign::Certified
         rustls::crypto::aws_lc_rs::sign::any_supported_type(&PrivateKeyDer::from_pem_slice(key)?)?;
     let key = rustls::sign::CertifiedKey::new(chain, key);
     key.keys_match()?;
+    if authentication == SignatureAuthentication::MlDsaRequired {
+        require_mldsa_signer(key.key.as_ref())?;
+    }
     Ok(Arc::new(key))
 }
 
@@ -133,9 +199,9 @@ fn server_with(
     identities: Option<Vec<Identity>>,
     blocked: Vec<String>,
 ) -> Result<TlsAcceptor, Error> {
-    let provider = provider(tls.key_exchange);
+    let provider = provider(tls.key_exchange, tls.signature_authentication);
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(versions(tls.key_exchange))?;
+        .with_protocol_versions(versions(tls.key_exchange, tls.signature_authentication))?;
     let builder = match &tls.client_ca {
         Some(ca) => builder.with_client_cert_verifier(
             rustls::server::WebPkiClientVerifier::builder_with_provider(
@@ -146,18 +212,28 @@ fn server_with(
         ),
         None => builder.with_no_client_auth(),
     };
-    let fallback = certified_key(&tls.cert, &tls.key)?;
+    let fallback = certified_key(&tls.cert, &tls.key, tls.signature_authentication)?;
     let mut exact = HashMap::new();
     let mut wildcard = Vec::new();
     let identities = match identities {
         Some(entries) => entries
             .into_iter()
-            .map(|(names, cert, key)| Ok((names, memory_key(&cert, &key)?)))
+            .map(|(names, cert, key)| {
+                Ok((
+                    names,
+                    memory_key(&cert, &key, tls.signature_authentication)?,
+                ))
+            })
             .collect::<Result<Vec<_>, Error>>()?,
         None => tls
             .sni_certificates
             .iter()
-            .map(|i| Ok((i.names.clone(), certified_key(&i.cert, &i.key)?)))
+            .map(|i| {
+                Ok((
+                    i.names.clone(),
+                    certified_key(&i.cert, &i.key, tls.signature_authentication)?,
+                ))
+            })
             .collect::<Result<Vec<_>, Error>>()?,
     };
     for (names, key) in identities {
@@ -211,13 +287,23 @@ impl Tls {
             .upstream_tls
             .as_ref()
             .map(|tls| -> Result<_, Error> {
-                let builder =
-                    rustls::ClientConfig::builder_with_provider(provider(tls.key_exchange))
-                        .with_protocol_versions(versions(tls.key_exchange))?
-                        .with_root_certificates(roots(&tls.ca)?);
+                let builder = rustls::ClientConfig::builder_with_provider(provider(
+                    tls.key_exchange,
+                    tls.signature_authentication,
+                ))
+                .with_protocol_versions(versions(tls.key_exchange, tls.signature_authentication))?
+                .with_root_certificates(roots(&tls.ca)?);
                 let mut client = match (&tls.cert, &tls.key) {
-                    (Some(cert), Some(key)) => builder
-                        .with_client_auth_cert(certs(cert)?, PrivateKeyDer::from_pem_file(key)?)?,
+                    (Some(cert), Some(key)) => {
+                        let cert_chain = certs(cert)?;
+                        let private_key = PrivateKeyDer::from_pem_file(key)?;
+                        if tls.signature_authentication == SignatureAuthentication::MlDsaRequired {
+                            let signing_key =
+                                rustls::crypto::aws_lc_rs::sign::any_supported_type(&private_key)?;
+                            require_mldsa_signer(signing_key.as_ref())?;
+                        }
+                        builder.with_client_auth_cert(cert_chain, private_key)?
+                    }
                     (None, None) => builder.with_no_client_auth(),
                     _ => return Err("upstream TLS cert/key mismatch".into()),
                 };
@@ -275,6 +361,12 @@ pub(crate) mod tests {
     pub(crate) struct Certificates(PathBuf);
     impl Certificates {
         pub(crate) fn new() -> Self {
+            Self::generate(false)
+        }
+        pub(crate) fn new_mldsa() -> Self {
+            Self::generate(true)
+        }
+        fn generate(mldsa: bool) -> Self {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
                 "balanco-tls-{}-{}",
@@ -283,47 +375,85 @@ pub(crate) mod tests {
             ));
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
             let fixture = Self(path);
-            fixture.openssl(&[
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:P-256",
-                "-nodes",
-                "-keyout",
-                "ca.key",
-                "-out",
-                "ca.pem",
-                "-days",
-                "1",
-                "-subj",
-                "/CN=TestCA",
-                "-addext",
-                "basicConstraints=critical,CA:TRUE",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-            ]);
-            for (name, usage) in [
-                ("server", "serverAuth"),
-                ("client", "clientAuth"),
-                ("reader", "clientAuth"),
-            ] {
+            if mldsa {
                 fixture.openssl(&[
                     "req",
-                    "-new",
+                    "-x509",
+                    "-newkey",
+                    "ML-DSA-65",
+                    "-nodes",
+                    "-keyout",
+                    "ca.key",
+                    "-out",
+                    "ca.pem",
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=TestCA",
+                    "-addext",
+                    "basicConstraints=critical,CA:TRUE",
+                    "-addext",
+                    "keyUsage=critical,keyCertSign,cRLSign",
+                ]);
+            } else {
+                fixture.openssl(&[
+                    "req",
+                    "-x509",
                     "-newkey",
                     "ec",
                     "-pkeyopt",
                     "ec_paramgen_curve:P-256",
                     "-nodes",
                     "-keyout",
-                    &format!("{name}.key"),
+                    "ca.key",
                     "-out",
-                    &format!("{name}.csr"),
+                    "ca.pem",
+                    "-days",
+                    "1",
                     "-subj",
-                    &format!("/CN={name}"),
+                    "/CN=TestCA",
+                    "-addext",
+                    "basicConstraints=critical,CA:TRUE",
+                    "-addext",
+                    "keyUsage=critical,keyCertSign,cRLSign",
                 ]);
+            }
+            for (name, usage) in [
+                ("server", "serverAuth"),
+                ("client", "clientAuth"),
+                ("reader", "clientAuth"),
+            ] {
+                if mldsa {
+                    fixture.openssl(&[
+                        "req",
+                        "-new",
+                        "-newkey",
+                        "ML-DSA-65",
+                        "-nodes",
+                        "-keyout",
+                        &format!("{name}.key"),
+                        "-out",
+                        &format!("{name}.csr"),
+                        "-subj",
+                        &format!("/CN={name}"),
+                    ]);
+                } else {
+                    fixture.openssl(&[
+                        "req",
+                        "-new",
+                        "-newkey",
+                        "ec",
+                        "-pkeyopt",
+                        "ec_paramgen_curve:P-256",
+                        "-nodes",
+                        "-keyout",
+                        &format!("{name}.key"),
+                        "-out",
+                        &format!("{name}.csr"),
+                        "-subj",
+                        &format!("/CN={name}"),
+                    ]);
+                }
                 fs::write(fixture.0.join(format!("{name}.ext")),format!("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage={usage}\nsubjectAltName=DNS:localhost,DNS:*.devices.test\n")).unwrap();
                 fixture.openssl(&[
                     "x509",
@@ -344,6 +474,45 @@ pub(crate) mod tests {
                 ]);
             }
             fixture
+        }
+        pub(crate) fn add_classical_client(&self) {
+            self.openssl(&[
+                "req",
+                "-new",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-keyout",
+                "classical-client.key",
+                "-out",
+                "classical-client.csr",
+                "-subj",
+                "/CN=classical-client",
+            ]);
+            fs::write(
+                self.0.join("classical-client.ext"),
+                "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n",
+            )
+            .unwrap();
+            self.openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                "classical-client.csr",
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-out",
+                "classical-client.pem",
+                "-days",
+                "1",
+                "-extfile",
+                "classical-client.ext",
+            ]);
         }
         fn openssl(&self, args: &[&str]) {
             assert!(
@@ -403,16 +572,18 @@ pub(crate) mod tests {
             sessions.push((Tls::load(&config).unwrap(), expected_group));
         }
         let fallback = Tls::load(&fixture.config()).unwrap();
-        let mut no_sni =
-            rustls::ClientConfig::builder_with_provider(provider(KeyExchange::Classical))
-                .with_protocol_versions(&[&rustls::version::TLS12])
-                .unwrap()
-                .with_root_certificates(roots(&fixture.file("ca.pem")).unwrap())
-                .with_client_auth_cert(
-                    certs(&fixture.file("client.pem")).unwrap(),
-                    PrivateKeyDer::from_pem_file(fixture.file("client.key")).unwrap(),
-                )
-                .unwrap();
+        let mut no_sni = rustls::ClientConfig::builder_with_provider(provider(
+            KeyExchange::Classical,
+            SignatureAuthentication::ClassicalPreferred,
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots(&fixture.file("ca.pem")).unwrap())
+        .with_client_auth_cert(
+            certs(&fixture.file("client.pem")).unwrap(),
+            PrivateKeyDer::from_pem_file(fixture.file("client.key")).unwrap(),
+        )
+        .unwrap();
         no_sni.enable_sni = false;
         let no_sni = TlsConnector::from(Arc::new(no_sni));
         tokio::runtime::Builder::new_current_thread()
@@ -481,6 +652,105 @@ pub(crate) mod tests {
                 assert!(server.is_err());
                 assert!(client.is_err());
             });
+    }
+
+    #[test]
+    fn ml_dsa_required_authenticates_both_tls_peers_and_rejects_classical_identity() {
+        let algorithms = Command::new("openssl")
+            .args(["list", "-public-key-algorithms"])
+            .output()
+            .expect("OpenSSL is required for TLS tests");
+        if !String::from_utf8_lossy(&algorithms.stdout).contains("ML-DSA-65") {
+            eprintln!("skipping ML-DSA TLS test: OpenSSL does not provide ML-DSA");
+            return;
+        }
+        let fixture = Certificates::new_mldsa();
+        fixture.add_classical_client();
+        let mut config = fixture.config();
+        config.tls.as_mut().unwrap().signature_authentication =
+            SignatureAuthentication::MlDsaRequired;
+        config
+            .upstream_tls
+            .as_mut()
+            .unwrap()
+            .signature_authentication = SignatureAuthentication::MlDsaRequired;
+        config
+            .management
+            .as_mut()
+            .unwrap()
+            .tls
+            .signature_authentication = SignatureAuthentication::MlDsaRequired;
+        let tls = Tls::load(&config).unwrap();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (server, client) = tokio::io::duplex(65536);
+                let (server, client) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        tokio::join!(
+                            tls.acceptor.as_ref().unwrap().accept(server),
+                            tls.connector
+                                .as_ref()
+                                .unwrap()
+                                .connect(ServerName::try_from("localhost").unwrap(), client)
+                        )
+                    })
+                    .await
+                    .unwrap();
+                let server = server.unwrap();
+                let client = client.unwrap();
+                assert_eq!(server.get_ref().1.peer_certificates().unwrap().len(), 1);
+                assert_eq!(
+                    client.get_ref().1.protocol_version(),
+                    Some(rustls::ProtocolVersion::TLSv1_3)
+                );
+                assert_eq!(
+                    client
+                        .get_ref()
+                        .1
+                        .negotiated_key_exchange_group()
+                        .unwrap()
+                        .name(),
+                    rustls::NamedGroup::X25519MLKEM768
+                );
+
+                let classical_client = rustls::ClientConfig::builder_with_provider(provider(
+                    KeyExchange::Classical,
+                    SignatureAuthentication::ClassicalPreferred,
+                ))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots(&fixture.file("ca.pem")).unwrap())
+                .with_client_auth_cert(
+                    certs(&fixture.file("classical-client.pem")).unwrap(),
+                    PrivateKeyDer::from_pem_file(fixture.file("classical-client.key")).unwrap(),
+                )
+                .unwrap();
+                let classical_client = TlsConnector::from(Arc::new(classical_client));
+                let (server, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    let (server, client) = tokio::io::duplex(65536);
+                    tokio::join!(
+                        tls.acceptor.as_ref().unwrap().accept(server),
+                        classical_client
+                            .connect(ServerName::try_from("localhost").unwrap(), client)
+                    )
+                })
+                .await
+                .unwrap();
+                assert!(server.is_err());
+            });
+
+        let classical = Certificates::new();
+        let mut classical_config = classical.config();
+        classical_config
+            .tls
+            .as_mut()
+            .unwrap()
+            .signature_authentication = SignatureAuthentication::MlDsaRequired;
+        assert!(Tls::load(&classical_config).is_err());
     }
 
     #[test]

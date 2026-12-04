@@ -17,7 +17,7 @@
 - **Workload integration:** add trusted forwarding headers, rewrite Host, remove response fields, or compile custom Rust header hooks into the binary.
 - **Kubernetes Ingress (main):** watch namespace-scoped Ingresses, Services, EndpointSlices and TLS Secrets; update host/path routes and SNI identities without restarting pods.
 
-Smooth weighted round-robin, priority failover and client-IP hashing select backends. Local `-i`/`-c` administration and a separate mTLS management API expose live controls. SNI certificates, PROXY v2, validated SIGHUP reloads and hybrid X25519 + ML-KEM-768 key exchange are supported.
+Smooth weighted round-robin, priority failover and client-IP hashing select backends. Local `-i`/`-c` administration and a separate mTLS management API expose live controls. SNI certificates, PROXY v2, validated SIGHUP reloads, hybrid or ML-KEM-only key exchange, and optional ML-DSA-only TLS authentication are supported.
 
 Optional local GeoIP and first-request HTTP/WebSocket metadata steer regional backend selection. A separate Rust controller translates typed Jev/Laya choices into approved weight policies; region/capability restrictions stay under operator control.
 

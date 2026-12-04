@@ -453,7 +453,11 @@ fn compile(cache: &Cache, base: &Config, previous: Option<&Snapshot>) -> Result<
                 }
                 let cert = decode(text(secret, "/data/tls.crt"))?;
                 let key = decode(text(secret, "/data/tls.key"))?;
-                let certified = tls::memory_key(&cert, &key)?;
+                let signature_authentication = base
+                    .tls
+                    .as_ref()
+                    .map_or_default(|tls| tls.signature_authentication);
+                let certified = tls::memory_key(&cert, &key, signature_authentication)?;
                 for host in &hosts {
                     let probe = host
                         .strip_prefix('*')

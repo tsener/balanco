@@ -115,6 +115,8 @@ pub struct ServerTls {
     pub reject_unknown_sni: bool,
     #[serde(default)]
     pub key_exchange: KeyExchange,
+    #[serde(default)]
+    pub signature_authentication: SignatureAuthentication,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -133,6 +135,8 @@ pub struct ClientTls {
     pub key: Option<String>,
     #[serde(default)]
     pub key_exchange: KeyExchange,
+    #[serde(default)]
+    pub signature_authentication: SignatureAuthentication,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -143,6 +147,14 @@ pub enum KeyExchange {
     HybridPreferred,
     HybridRequired,
     PostQuantumRequired,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureAuthentication {
+    #[default]
+    ClassicalPreferred,
+    MlDsaRequired,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
