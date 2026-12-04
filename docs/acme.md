@@ -4,7 +4,7 @@
 
 The first integration uses external Certbot issuance/renewal, PEM paths in Balanco, and a systemd deploy hook. No ACME client, DNS credentials or network dependency is added to the proxy. New connections use renewed certificates after a validated SIGHUP reload; established sessions keep running. This recipe targets a Linux host with systemd and one Balanco instance. Fleet publication and a reload-completion API are separate work.
 
-Let's Encrypt supplies the public **server** identity. Device client certificates, upstream client identities and management API allowlists remain under your private PKI; renewal must not replace those trust stores. Public certificates and hybrid TLS key exchange are independent: a normal server certificate can authenticate a hybrid handshake, but its signature remains classical. `signature_authentication: "ml_dsa_required"` instead requires ML-DSA identities and peers; the external issuer and every client must support compatible ML-DSA certificates.
+Let's Encrypt supplies the public **server** identity. Device client certificates, upstream client identities and management API allowlists remain under your private PKI; renewal must not replace those trust stores. Public certificates and hybrid TLS key exchange are independent: a normal server certificate can authenticate a hybrid handshake, but its signature remains classical. `policy: "post_quantum_required"` instead requires ML-DSA identities and ML-KEM key exchange; the external issuer must issue ML-DSA certificates, and every TLS peer must support compatible ML-DSA certificates and ML-KEM TLS.
 
 ## Choose domain validation
 

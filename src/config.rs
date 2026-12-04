@@ -114,9 +114,11 @@ pub struct ServerTls {
     #[serde(default)]
     pub reject_unknown_sni: bool,
     #[serde(default)]
-    pub key_exchange: KeyExchange,
+    pub policy: Option<crate::tls_policy::TlsPolicy>,
     #[serde(default)]
-    pub signature_authentication: SignatureAuthentication,
+    pub key_exchange: Option<KeyExchange>,
+    #[serde(default)]
+    pub signature_authentication: Option<SignatureAuthentication>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -134,9 +136,11 @@ pub struct ClientTls {
     pub cert: Option<String>,
     pub key: Option<String>,
     #[serde(default)]
-    pub key_exchange: KeyExchange,
+    pub policy: Option<crate::tls_policy::TlsPolicy>,
     #[serde(default)]
-    pub signature_authentication: SignatureAuthentication,
+    pub key_exchange: Option<KeyExchange>,
+    #[serde(default)]
+    pub signature_authentication: Option<SignatureAuthentication>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -154,6 +158,8 @@ pub enum KeyExchange {
 pub enum SignatureAuthentication {
     #[default]
     ClassicalPreferred,
+    ClassicalRequired,
+    MlDsaPreferred,
     MlDsaRequired,
 }
 

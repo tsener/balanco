@@ -31,22 +31,24 @@ See [two-leg mTLS](../examples/mtls.json). `tls.client_ca` makes device certific
 
 TLS supports 1.2/1.3 through rustls/AWS-LC. Each TLS block accepts `key_exchange`: `classical`, `hybrid_preferred` (default), `hybrid_required`, or `post_quantum_required` (the last two are TLS 1.3 only). Hybrid uses X25519 + ML-KEM-768; `post_quantum_required` uses ML-KEM-768 alone and offers no classical key-exchange fallback. Pure ML-KEM TLS support is opt-in and has narrower peer compatibility, so enable it only when every client and server supports the MLKEM768 group.
 
-Each TLS block also accepts `signature_authentication`: `classical_preferred` (default) or `ml_dsa_required`. The latter requires TLS 1.3 and restricts certificate-chain and TLS handshake signature verification to ML-DSA-44/65/87. A local certificate and private key must use ML-DSA; peers must present compatible ML-DSA certificates and chains. Configure it on every TLS leg where both peers must require post-quantum signatures. Trust anchors are still selected from the configured CA store. This is post-quantum authentication, not a guarantee that every surrounding PKI process or deployment component is post-quantum. Resumption and 0-RTT are disabled.
+Each TLS block can use a combined `policy`:
 
-Set both policies on each TLS leg independently. For example, to require pure ML-KEM key exchange and ML-DSA signatures for both device-facing and backend-facing TLS in [mtls.json](../examples/mtls.json):
+- `classical_only` permits only classical key exchange and certificate signatures.
+- `post_quantum_preferred` offers hybrid X25519 + ML-KEM-768 first and advertises ML-DSA signatures first, with classical fallback when a peer or configured identity needs it.
+- `post_quantum_required` requires ML-KEM-768 alone and ML-DSA-44/65/87 signatures, with no classical fallback.
+
+The two post-quantum policies require TLS 1.3. Required mode needs ML-DSA certificates and keys, and peers must support compatible ML-DSA certificates and chains. Trust anchors still come from the configured CA store. Set `policy` on each TLS leg independently. For fine-grained control, omit `policy` and configure `key_exchange` and `signature_authentication` separately; the combined policy cannot be mixed with those fields. Resumption and 0-RTT are disabled.
+
+Set a combined policy on each TLS leg independently. For example, to require post-quantum key exchange and ML-DSA signatures for both device-facing and backend-facing TLS in [mtls.json](../examples/mtls.json):
 
 ```json
 {
-  "tls": {
-    "key_exchange": "post_quantum_required",
-    "signature_authentication": "ml_dsa_required"
-  },
-  "upstream_tls": {
-    "key_exchange": "post_quantum_required",
-    "signature_authentication": "ml_dsa_required"
-  }
+  "tls": { "policy": "post_quantum_required" },
+  "upstream_tls": { "policy": "post_quantum_required" }
 }
 ```
+
+Balanco terminates frontend TLS and creates a separate backend TLS connection. Configure each leg according to its peers; application data is decrypted inside Balanco between those connections, so this provides hop-by-hop TLS protection rather than end-to-end encryption.
 
 Add `tls.sni_certificates` entries with `names`, `cert`, `key` for exact names or one-label wildcards such as `*.devices.example`. Top-level `cert`/`key` remain the no-SNI fallback. Unknown SNI also falls back unless `reject_unknown_sni` is true. TLS 1.0/1.1 and automatic OCSP stapling are unavailable.
 

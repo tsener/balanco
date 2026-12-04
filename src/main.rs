@@ -9,6 +9,7 @@ mod ingress;
 mod ingress_api;
 mod scheduler;
 mod tls;
+mod tls_policy;
 mod transport;
 
 use config::Config;

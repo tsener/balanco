@@ -453,11 +453,17 @@ fn compile(cache: &Cache, base: &Config, previous: Option<&Snapshot>) -> Result<
                 }
                 let cert = decode(text(secret, "/data/tls.crt"))?;
                 let key = decode(text(secret, "/data/tls.key"))?;
-                let signature_authentication = base
-                    .tls
-                    .as_ref()
-                    .map(|tls| tls.signature_authentication)
-                    .unwrap_or_default();
+                let signature_authentication = match base.tls.as_ref() {
+                    Some(tls) => {
+                        crate::tls_policy::resolve(
+                            tls.policy,
+                            tls.key_exchange,
+                            tls.signature_authentication,
+                        )?
+                        .signature_authentication
+                    }
+                    None => crate::config::SignatureAuthentication::default(),
+                };
                 let certified = tls::memory_key(&cert, &key, signature_authentication)?;
                 for host in &hosts {
                     let probe = host
