@@ -456,7 +456,8 @@ fn compile(cache: &Cache, base: &Config, previous: Option<&Snapshot>) -> Result<
                 let signature_authentication = base
                     .tls
                     .as_ref()
-                    .map_or_default(|tls| tls.signature_authentication);
+                    .map(|tls| tls.signature_authentication)
+                    .unwrap_or_default();
                 let certified = tls::memory_key(&cert, &key, signature_authentication)?;
                 for host in &hosts {
                     let probe = host
