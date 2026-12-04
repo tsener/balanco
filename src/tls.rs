@@ -35,12 +35,16 @@ fn provider(policy: KeyExchange) -> Arc<rustls::crypto::CryptoProvider> {
             kx_group::SECP384R1,
         ],
         KeyExchange::HybridRequired => vec![kx_group::X25519MLKEM768],
+        KeyExchange::PostQuantumRequired => vec![kx_group::MLKEM768],
     };
     Arc::new(provider)
 }
 fn versions(policy: KeyExchange) -> &'static [&'static rustls::SupportedProtocolVersion] {
     static TLS13_ONLY: [&rustls::SupportedProtocolVersion; 1] = [&rustls::version::TLS13];
-    if policy == KeyExchange::HybridRequired {
+    if matches!(
+        policy,
+        KeyExchange::HybridRequired | KeyExchange::PostQuantumRequired
+    ) {
         &TLS13_ONLY
     } else {
         rustls::DEFAULT_VERSIONS
@@ -378,15 +382,25 @@ pub(crate) mod tests {
     fn mutual_tls_negotiates_all_policies_and_selects_exact_and_wildcard_sni() {
         let fixture = Certificates::new();
         let mut sessions = Vec::new();
-        for policy in [
-            KeyExchange::Classical,
-            KeyExchange::HybridPreferred,
-            KeyExchange::HybridRequired,
+        for (policy, expected_group) in [
+            (KeyExchange::Classical, rustls::NamedGroup::X25519),
+            (
+                KeyExchange::HybridPreferred,
+                rustls::NamedGroup::X25519MLKEM768,
+            ),
+            (
+                KeyExchange::HybridRequired,
+                rustls::NamedGroup::X25519MLKEM768,
+            ),
+            (
+                KeyExchange::PostQuantumRequired,
+                rustls::NamedGroup::MLKEM768,
+            ),
         ] {
             let mut config = fixture.config();
             config.tls.as_mut().unwrap().key_exchange = policy;
             config.upstream_tls.as_mut().unwrap().key_exchange = policy;
-            sessions.push(Tls::load(&config).unwrap());
+            sessions.push((Tls::load(&config).unwrap(), expected_group));
         }
         let fallback = Tls::load(&fixture.config()).unwrap();
         let mut no_sni =
@@ -406,7 +420,7 @@ pub(crate) mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                for tls in sessions {
+                for (tls, expected_group) in sessions {
                     assert_eq!(tls.management.as_ref().unwrap().clients.len(), 2);
                     for name in ["localhost", "sensor.devices.test"] {
                         let (server, client) = tokio::io::duplex(65536);
@@ -428,6 +442,15 @@ pub(crate) mod tests {
                         assert_eq!(
                             client.get_ref().1.protocol_version(),
                             Some(rustls::ProtocolVersion::TLSv1_3)
+                        );
+                        assert_eq!(
+                            client
+                                .get_ref()
+                                .1
+                                .negotiated_key_exchange_group()
+                                .unwrap()
+                                .name(),
+                            expected_group
                         );
                     }
                 }

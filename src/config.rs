@@ -142,6 +142,7 @@ pub enum KeyExchange {
     #[default]
     HybridPreferred,
     HybridRequired,
+    PostQuantumRequired,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
