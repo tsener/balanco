@@ -28,19 +28,19 @@ Optional local GeoIP and first-request HTTP/WebSocket metadata steer regional ba
 The multi-architecture image supports Linux AMD64 and ARM64, including AWS Graviton. Docker selects the matching image automatically. Both variants contain statically linked executables and run as a non-root user:
 
 ```sh
-docker pull ghcr.io/tsener/balanco:v0.1.1
-docker run --rm ghcr.io/tsener/balanco:v0.1.1 --version
+docker pull ghcr.io/tsener/balanco:v0.1.2
+docker run --rm ghcr.io/tsener/balanco:v0.1.2 --version
 ```
 
 To serve traffic, mount your configuration and certificates, provide a writable runtime directory, and publish the configured listener port. See the [container and Kubernetes deployment guide](deploy/README.md), or use the [Ingress controller bundle](deploy/ingress.md) for resource reconciliation. Ingress support requires a build after v0.1.1.
 
 ### Linux binary
 
-Download [v0.1.1](https://github.com/tsener/balanco/releases/tag/v0.1.1) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
+Download [v0.1.2](https://github.com/tsener/balanco/releases/tag/v0.1.2) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
 
 ```sh
 arch=amd64 # Use arm64 for Graviton or other ARM64 Linux hosts.
-release_url=https://github.com/tsener/balanco/releases/download/v0.1.1
+release_url=https://github.com/tsener/balanco/releases/download/v0.1.2
 curl -fLO "$release_url/balanco-linux-$arch-musl.tar.gz"
 curl -fLO "$release_url/balanco-source.tar.gz"
 curl -fLO "$release_url/SHA256SUMS"
