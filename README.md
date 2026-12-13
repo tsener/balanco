@@ -28,19 +28,19 @@ Optional local GeoIP and first-request HTTP/WebSocket metadata steer regional ba
 The multi-architecture image supports Linux AMD64 and ARM64, including AWS Graviton. Docker selects the matching image automatically. Both variants contain statically linked executables and run as a non-root user:
 
 ```sh
-docker pull ghcr.io/tsener/balanco:v0.1.3
-docker run --rm ghcr.io/tsener/balanco:v0.1.3 --version
+docker pull ghcr.io/tsener/balanco:v0.1.4
+docker run --rm ghcr.io/tsener/balanco:v0.1.4 --version
 ```
 
 To serve traffic, mount your configuration and certificates, provide a writable runtime directory, and publish the configured listener port. See the [container and Kubernetes deployment guide](deploy/README.md), or use the [Ingress controller bundle](deploy/ingress.md) for resource reconciliation. Ingress support requires a build after v0.1.1.
 
 ### Linux binary
 
-Download [v0.1.3](https://github.com/tsener/balanco/releases/tag/v0.1.3) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
+Download [v0.1.4](https://github.com/tsener/balanco/releases/tag/v0.1.4) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
 
 ```sh
 arch=amd64 # Use arm64 for Graviton or other ARM64 Linux hosts.
-release_url=https://github.com/tsener/balanco/releases/download/v0.1.3
+release_url=https://github.com/tsener/balanco/releases/download/v0.1.4
 curl -fLO "$release_url/balanco-linux-$arch-musl.tar.gz"
 curl -fLO "$release_url/balanco-source.tar.gz"
 curl -fLO "$release_url/SHA256SUMS"
@@ -79,6 +79,7 @@ Start with [TCP](examples/tcp.json), [two-leg mTLS](examples/mtls.json), [HTTP h
 ## Documentation
 
 - [Operations, TLS, reloads and live administration](docs/operations.md)
+- [Application signing provider API](docs/signing-providers.md)
 - [Let's Encrypt/Certbot renewal and systemd deployment](docs/acme.md)
 - [HTTP header rules and compiled plugin API](docs/http-plugins.md)
 - [Architecture and code call flow](docs/architecture.md)

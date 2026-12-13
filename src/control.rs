@@ -144,6 +144,7 @@ pub async fn start(
     let local_pool = pool.clone();
     let local_shutdown = shutdown.clone();
     let local_http = http.clone();
+    let local_tls = tls.clone();
     tasks.spawn(async move {
         let capacity = Arc::new(Semaphore::new(16));
         let mut requests = JoinSet::new();
@@ -157,12 +158,13 @@ pub async fn start(
                     let Ok(permit) = capacity.clone().try_acquire_owned() else { continue; };
                     let pool = local_pool.clone(); let shutdown = local_shutdown.clone();
                     let http = local_http.clone();
+                    let snapshot = local_tls.borrow().clone();
                     requests.spawn(async move {
                         let _permit = permit;
                         let _ = timeout(Duration::from_secs(5), async {
                             let input = line(&mut stream, REQUEST_LIMIT).await?;
                             let request: Request = serde_json::from_slice(&input)?;
-                            let (reply, _) = dispatch(&pool, &http, &request, Role::Admin).await;
+                            let (reply, _) = dispatch_with_capabilities(&pool, &http, &request, Role::Admin, Some(&snapshot.capabilities)).await;
                             audit("unix", "owner", &request, &reply);
                             let mut bytes = serde_json::to_vec(&reply)?; bytes.push(b'\n');
                             stream.write_all(&bytes).await?;
@@ -202,7 +204,7 @@ pub async fn start(
                                     Ok(request) => request,
                                     Err(error) => return respond(&mut stream,400,&Reply::error(0,error)).await,
                                 };
-                                let (reply, status) = dispatch(&pool,&http,&request,*role).await;
+                                let (reply, status) = dispatch_with_capabilities(&pool,&http,&request,*role,Some(&snapshot.capabilities)).await;
                                 audit("mtls",name,&request,&reply);
                                 respond(&mut stream,status,&reply).await?;
                                 if reply.shutdown { shutdown.notify_one(); }
@@ -281,6 +283,12 @@ async fn http_request<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Request, E
         (Some("GET"), Some("/v1/status")) if length.unwrap_or(0) == 0 => Ok(Request {
             group: 0,
             command: "show".into(),
+            http_rules: None,
+            routing: None,
+        }),
+        (Some("GET"), Some("/v1/tls/capabilities")) if length.unwrap_or(0) == 0 => Ok(Request {
+            group: 0,
+            command: "tls-capabilities".into(),
             http_rules: None,
             routing: None,
         }),
@@ -375,12 +383,44 @@ fn audit(transport: &str, identity: &str, request: &Request, reply: &Reply) {
     );
 }
 // Shared by Unix and HTTPS handlers; check roles before changing policy or backends.
+#[cfg(test)]
 async fn dispatch(
     pool: &Pool,
     http: &crate::http1::State,
     request: &Request,
     role: Role,
 ) -> (Reply, u16) {
+    dispatch_with_capabilities(pool, http, request, role, None).await
+}
+
+async fn dispatch_with_capabilities(
+    pool: &Pool,
+    http: &crate::http1::State,
+    request: &Request,
+    role: Role,
+    capabilities: Option<&crate::tls::TlsCapabilities>,
+) -> (Reply, u16) {
+    if request.command == "tls-capabilities" {
+        let Some(capabilities) = capabilities else {
+            return (
+                Reply::error(request.group, "TLS capabilities unavailable"),
+                503,
+            );
+        };
+        let data = serde_json::to_value(capabilities).unwrap_or(serde_json::Value::Null);
+        return (
+            Reply {
+                ok: true,
+                group: request.group,
+                generation: 0,
+                output: serde_json::to_string_pretty(&data).unwrap_or_default(),
+                data,
+                quit: false,
+                shutdown: false,
+            },
+            200,
+        );
+    }
     if let Some(operation) = &request.routing {
         if request.command != "routing" || request.http_rules.is_some() {
             return (

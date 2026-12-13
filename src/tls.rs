@@ -20,16 +20,76 @@ pub struct Tls {
     pub acceptor: Option<TlsAcceptor>,
     pub connector: Option<TlsConnector>,
     pub management: Option<ManagementTls>,
+    pub capabilities: TlsCapabilities,
+}
+
+/// Algorithms exposed by the active TLS crypto provider before policy filtering.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct TlsCapabilities {
+    pub backend: &'static str,
+    pub key_exchange: Vec<String>,
+    pub signature_schemes: Vec<String>,
+    pub cipher_suites: Vec<String>,
+}
+
+fn tls_capabilities() -> TlsCapabilities {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    TlsCapabilities {
+        backend: "aws-lc-rs",
+        key_exchange: provider
+            .kx_groups
+            .iter()
+            .filter_map(|group| group.name().as_str().map(str::to_owned))
+            .collect(),
+        signature_schemes: provider
+            .signature_verification_algorithms
+            .supported_schemes()
+            .iter()
+            .filter_map(|scheme| scheme.as_str().map(str::to_owned))
+            .collect(),
+        cipher_suites: provider
+            .cipher_suites
+            .iter()
+            .filter_map(|suite| suite.suite().as_str().map(str::to_owned))
+            .collect(),
+    }
 }
 pub struct ManagementTls {
     pub acceptor: TlsAcceptor,
     pub clients: Vec<(CertificateDer<'static>, String, Role)>,
 }
 // Used by both TLS builders; each leg has an explicit key-exchange policy.
-fn provider(policy: crate::tls_policy::ResolvedTlsPolicy) -> Arc<rustls::crypto::CryptoProvider> {
+fn provider(
+    policy: crate::tls_policy::ResolvedTlsPolicy,
+) -> Result<Arc<rustls::crypto::CryptoProvider>, Error> {
     use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
     let mut provider = default_provider();
-    provider.kx_groups = match policy.key_exchange {
+    let capabilities = tls_capabilities();
+    let hybrid_available = capabilities
+        .key_exchange
+        .iter()
+        .any(|name| name == "X25519MLKEM768");
+    if matches!(
+        policy.key_exchange,
+        KeyExchange::HybridPreferred | KeyExchange::HybridRequired
+    ) && !hybrid_available
+    {
+        return Err(
+            "TLS policy requires X25519+ML-KEM-768, which aws-lc-rs does not support".into(),
+        );
+    }
+    let mldsa_available = capabilities
+        .signature_schemes
+        .iter()
+        .any(|name| name.starts_with("ML_DSA_"));
+    if matches!(
+        policy.signature_authentication,
+        SignatureAuthentication::MlDsaPreferred | SignatureAuthentication::MlDsaRequired
+    ) && !mldsa_available
+    {
+        return Err("TLS policy requires ML-DSA, which aws-lc-rs does not support".into());
+    }
+    let desired_groups = match policy.key_exchange {
         KeyExchange::Classical => vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
         KeyExchange::HybridPreferred => vec![
             kx_group::X25519MLKEM768,
@@ -40,11 +100,38 @@ fn provider(policy: crate::tls_policy::ResolvedTlsPolicy) -> Arc<rustls::crypto:
         KeyExchange::HybridRequired => vec![kx_group::X25519MLKEM768],
         KeyExchange::PostQuantumRequired => vec![kx_group::MLKEM768],
     };
+    provider.kx_groups = desired_groups
+        .into_iter()
+        .filter(|group| {
+            capabilities
+                .key_exchange
+                .iter()
+                .any(|name| Some(name.as_str()) == group.name().as_str())
+        })
+        .collect();
+    if provider.kx_groups.is_empty() {
+        return Err(format!(
+            "TLS policy requires an unavailable key-exchange group from aws-lc-rs ({:?})",
+            policy.key_exchange
+        )
+        .into());
+    }
+    if matches!(
+        policy.key_exchange,
+        KeyExchange::HybridRequired | KeyExchange::PostQuantumRequired
+    ) && provider.kx_groups.len() != 1
+    {
+        return Err(format!(
+            "TLS policy requires an unavailable key-exchange group from aws-lc-rs ({:?})",
+            policy.key_exchange
+        )
+        .into());
+    }
     if policy.signature_authentication != SignatureAuthentication::ClassicalPreferred {
         provider.signature_verification_algorithms =
             signature_algorithms(policy.signature_authentication);
     }
-    Arc::new(provider)
+    Ok(Arc::new(provider))
 }
 fn is_mldsa(scheme: rustls::SignatureScheme) -> bool {
     matches!(
@@ -103,6 +190,9 @@ fn signature_algorithms(
     match authentication {
         SignatureAuthentication::ClassicalPreferred => unreachable!(),
         SignatureAuthentication::ClassicalRequired => sets[0],
+        SignatureAuthentication::MlDsaPreferred if sets[2].mapping.is_empty() => {
+            rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms
+        }
         SignatureAuthentication::MlDsaPreferred => sets[1],
         SignatureAuthentication::MlDsaRequired => sets[2],
     }
@@ -244,7 +334,7 @@ fn server_with(
 ) -> Result<TlsAcceptor, Error> {
     let policy =
         crate::tls_policy::resolve(tls.policy, tls.key_exchange, tls.signature_authentication)?;
-    let provider = provider(policy);
+    let provider = provider(policy)?;
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(versions(policy))?;
     let builder = match &tls.client_ca {
@@ -327,6 +417,7 @@ fn roots(path: &str) -> Result<rustls::RootCertStore, Error> {
 impl Tls {
     // Called by startup and reload preparation; failure leaves active TLS unchanged.
     pub fn load(config: &Config) -> Result<Self, Error> {
+        let capabilities = tls_capabilities();
         let acceptor = config.tls.as_ref().map(server).transpose()?;
         let connector = config
             .upstream_tls
@@ -337,7 +428,7 @@ impl Tls {
                     tls.key_exchange,
                     tls.signature_authentication,
                 )?;
-                let builder = rustls::ClientConfig::builder_with_provider(provider(policy))
+                let builder = rustls::ClientConfig::builder_with_provider(provider(policy)?)
                     .with_protocol_versions(versions(policy))?
                     .with_root_certificates(roots(&tls.ca)?);
                 let mut client = match (&tls.cert, &tls.key) {
@@ -393,6 +484,7 @@ impl Tls {
             acceptor,
             connector,
             management,
+            capabilities,
         })
     }
 }
@@ -637,12 +729,13 @@ pub(crate) mod tests {
             sessions.push((Tls::load(&config).unwrap(), expected_group));
         }
         let fallback = Tls::load(&fixture.config()).unwrap();
-        let mut no_sni = rustls::ClientConfig::builder_with_provider(provider(
-            crate::tls_policy::ResolvedTlsPolicy {
+        let mut no_sni = rustls::ClientConfig::builder_with_provider(
+            provider(crate::tls_policy::ResolvedTlsPolicy {
                 key_exchange: KeyExchange::Classical,
                 signature_authentication: SignatureAuthentication::ClassicalPreferred,
-            },
-        ))
+            })
+            .unwrap(),
+        )
         .with_protocol_versions(&[&rustls::version::TLS12])
         .unwrap()
         .with_root_certificates(roots(&fixture.file("ca.pem")).unwrap())
@@ -818,12 +911,13 @@ pub(crate) mod tests {
                     rustls::NamedGroup::MLKEM768
                 );
 
-                let classical_client = rustls::ClientConfig::builder_with_provider(provider(
-                    crate::tls_policy::ResolvedTlsPolicy {
+                let classical_client = rustls::ClientConfig::builder_with_provider(
+                    provider(crate::tls_policy::ResolvedTlsPolicy {
                         key_exchange: KeyExchange::Classical,
                         signature_authentication: SignatureAuthentication::ClassicalPreferred,
-                    },
-                ))
+                    })
+                    .unwrap(),
+                )
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_root_certificates(roots(&fixture.file("ca.pem")).unwrap())

@@ -94,6 +94,8 @@ curl --cacert management-ca.pem --cert operator.pem --key operator.key \
 
 `GET /v1/status` reads backend state. `POST /v1/command` runs a command with role checks. [HTTP plugin management](http-plugins.md) adds `GET /v1/http` and admin-only `PUT /v1/http/rules` with `expected_generation`. Requests have bounded sizes/deadlines and are audited without logging rule values. Keep this listener on a restricted management network.
 
+`GET /v1/tls/capabilities` reports the active TLS crypto backend's supported key-exchange groups, signature schemes, and cipher suites. The equivalent local control command is `tls-capabilities`. TLS policy setup fails if its required algorithms are not available in the configured backend. Application-level BLS/FROST/threshold ECDSA integrations use the separate [signing provider API](signing-providers.md); that API does not provide a built-in custody adapter.
+
 The [external routing API](routing-api.md) adds versioned, expiring backend-weight profiles with IP/TLS/SNI matching, status, preview and admin-only replacement/clear operations.
 
 ## Client metadata and observability

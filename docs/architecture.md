@@ -23,6 +23,8 @@ SIGHUP loads config/TLS on a blocking task, checks restart-only fields and prepa
 
 `http_plugin.rs` is the public Rust header-hook API. Implementations are trusted, synchronous and compiled into the executable; register them in `http1::State::new` from `main.rs`. They must not block or perform I/O. The host protects framing and negotiation headers. Hooks stop after WebSocket Upgrade.
 
+`signing.rs` is a public async application-signing provider interface. It is separate from TLS authentication and leaves key custody and threshold protocol coordination to provider implementations. Balanco does not ship a signing backend or runtime registration endpoint.
+
 `Scheduler` is an internal compiled extension point. The host filters eligibility and rejects invalid selections. The [routing API](routing-api.md) accepts bounded external weight decisions; model calls stay outside the proxy. A stable dynamic ABI and plugin sandboxing are not implemented.
 
 Configured region/capability constraints apply independently of external weights and policy expiry. HTTP connections retain an immutable classifier with their backend lease and reject keep-alive requests that change class. The optional standalone [routing controller](routing-controller.md) translates Jev/Laya typed choices into approved policies over mTLS. GeoIP uses a shared owned MMDB reader prepared during startup/reload; neither model calls nor database file reads run during backend selection.
