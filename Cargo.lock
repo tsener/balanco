@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "balanco"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "httparse",
  "hyper",

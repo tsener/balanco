@@ -1,6 +1,7 @@
 //! Backend eligibility, reservations and live controls; locks never span network I/O.
 use crate::config::Backend;
 use std::{
+    collections::BTreeMap,
     net::IpAddr,
     sync::{
         Arc, Mutex,
@@ -67,7 +68,7 @@ struct State {
     routing: crate::decision::State,
     channels: Vec<Channel>,
     weights: Vec<u32>,
-    hash_groups: Vec<u16>,
+    hash_groups: BTreeMap<u16, Vec<usize>>,
     scheduler: Box<dyn Scheduler>,
     generation: u64,
     cooldown: Duration,
@@ -127,7 +128,7 @@ impl Pool {
         );
         let state = pool.state.get_mut().unwrap();
         state.autodisable = config.autodisable;
-        state.hash_groups = config.hash_groups.clone();
+        state.hash_groups = configured_hash_groups(config);
         state.hash_failover = config.hash_failover;
         state.outbound_bind = config.outbound_bind;
         state.upstream_tls = config.upstream_tls.is_some();
@@ -153,7 +154,7 @@ impl Pool {
                         config_generation: 0,
                     })
                     .collect(),
-                hash_groups: vec![],
+                hash_groups: BTreeMap::new(),
                 generation: 0,
                 cooldown,
                 autodisable: false,
@@ -195,7 +196,7 @@ impl Pool {
             .iter()
             .map(|backend| backend.weight)
             .collect();
-        state.hash_groups.clone_from(&config.hash_groups);
+        state.hash_groups = configured_hash_groups(config);
         state.scheduler = Box::new(WeightedRoundRobin::new(config.backends.len()));
         state.cooldown = Duration::from_millis(config.failure_cooldown_ms);
         state.autodisable = config.autodisable;
@@ -360,16 +361,8 @@ impl State {
                 && (b.max_connections == 0
                     || channel.counters.active.load(Ordering::Relaxed) < b.max_connections);
         }
-        for group in &state.hash_groups {
-            let mut members = [0; 256];
-            let mut count = 0;
-            for (i, channel) in state.channels.iter().enumerate() {
-                let b = &channel.backend;
-                if b.priority == *group {
-                    members[count] = i;
-                    count += 1;
-                }
-            }
+        for members in state.hash_groups.values() {
+            let count = members.len();
             if count == 0 {
                 continue;
             }
@@ -377,7 +370,7 @@ impl State {
             let selected = (0..if state.hash_failover { count } else { 1 })
                 .map(|offset| members[(first + offset) % count])
                 .find(|&i| eligible[i]);
-            for &i in &members[..count] {
+            for &i in members {
                 eligible[i] &= Some(i) == selected;
             }
         }
@@ -432,7 +425,7 @@ impl Pool {
                 for c in &state.channels {
                     let b = &c.backend;
                     let n = numbers.entry(b.priority).or_default();
-                    rows.push(json!({"group":b.priority,"channel":*n,"address":b.address,"server_name":b.server_name,"region":b.region,"capabilities":b.capabilities,"enabled":!c.disabled,"weight":b.weight,"maxc":b.max_connections,"active":c.counters.active.load(Ordering::Relaxed),"connections":c.counters.total.load(Ordering::Relaxed),"bytes_up":c.counters.up.load(Ordering::Relaxed),"bytes_down":c.counters.down.load(Ordering::Relaxed),"mode":if state.hash_groups.contains(&b.priority){"hash"}else{"rr"},"cooling_down":c.failed_until>Instant::now()}));
+                    rows.push(json!({"group":b.priority,"channel":*n,"address":b.address,"server_name":b.server_name,"region":b.region,"capabilities":b.capabilities,"enabled":!c.disabled,"weight":b.weight,"maxc":b.max_connections,"active":c.counters.active.load(Ordering::Relaxed),"connections":c.counters.total.load(Ordering::Relaxed),"bytes_up":c.counters.up.load(Ordering::Relaxed),"bytes_down":c.counters.down.load(Ordering::Relaxed),"mode":if state.hash_groups.contains_key(&b.priority){"hash"}else{"rr"},"cooling_down":c.failed_until>Instant::now()}));
                     *n += 1;
                 }
                 rows.sort_by_key(|r| (r["group"].as_u64(),r["channel"].as_u64()));
@@ -450,6 +443,8 @@ impl Pool {
                 let n = state.channels.iter().filter(|c| c.backend.priority == group).count();
                 state.weights.push(backend.weight);
                 let config_generation = state.generation;
+                let index = state.channels.len();
+                if let Some(members) = state.hash_groups.get_mut(&backend.priority) { members.push(index); }
                 state.channels.push(Channel { backend, counters: Arc::default(), failed_until: Instant::now(), disabled: true, health_epoch: 0, config_generation });
                 changed = true;
                 format!("channel {n} created disabled in group {group}; enable it explicitly")
@@ -475,9 +470,13 @@ impl Pool {
                 format!("{op} channel {n} = {value}")
             }
             [op @ ("rr" | "hash")] => {
-                if !state.channels.iter().any(|c| c.backend.priority == group) { return Err("group has no channels".into()); }
-                state.hash_groups.retain(|g| *g != group);
-                if *op == "hash" { state.hash_groups.push(group); }
+                let members: Vec<_> = state.channels.iter().enumerate()
+                    .filter(|(_, c)| c.backend.priority == group)
+                    .map(|(i, _)| i)
+                    .collect();
+                if members.is_empty() { return Err("group has no channels".into()); }
+                if *op == "hash" { state.hash_groups.insert(group, members); }
+                else { state.hash_groups.remove(&group); }
                 changed = true;
                 format!("group {group} set to {op}")
             }
@@ -503,6 +502,21 @@ impl Pool {
             shutdown,
         })
     }
+}
+
+// Keep channel order within each group so a client's existing hash still selects the same slot.
+fn configured_hash_groups(config: &crate::config::Config) -> BTreeMap<u16, Vec<usize>> {
+    let mut groups: BTreeMap<_, Vec<_>> = config
+        .hash_groups
+        .iter()
+        .map(|&priority| (priority, Vec::new()))
+        .collect();
+    for (index, backend) in config.backends.iter().enumerate() {
+        if let Some(members) = groups.get_mut(&backend.priority) {
+            members.push(index);
+        }
+    }
+    groups
 }
 
 // Match Balance's IPv4 polynomial on platforms with signed char; extend the same rule to IPv6.
@@ -612,6 +626,32 @@ mod tests {
         pool.failed(0, failed.config_generation, failed.health_epoch);
         assert_eq!(pool.acquire(&[false; 3]).unwrap().index, 1);
     }
+    #[test]
+    fn hash_membership_follows_live_channel_creation_and_reload() {
+        let mut config: crate::config::Config =
+            serde_json::from_str(r#"{"backends":[{"address":"127.0.0.1:1"}]}"#).unwrap();
+        let pool = Pool::from_config(&config);
+        let peer = "127.0.0.2".parse().unwrap();
+        let backend = Backend {
+            address: "127.0.0.1:2".parse().unwrap(),
+            ..config.backends[0].clone()
+        };
+
+        pool.command(0, &["hash"], None).unwrap();
+        pool.command(0, &["create"], Some(backend.clone())).unwrap();
+        assert!(pool.acquire_for(&[false; 2], peer).is_none());
+        pool.command(0, &["enable", "1"], None).unwrap();
+        assert_eq!(pool.acquire_for(&[false; 2], peer).unwrap().index, 1);
+        pool.command(0, &["rr"], None).unwrap();
+        assert_eq!(pool.acquire_for(&[false; 2], peer).unwrap().index, 0);
+
+        config.backends.insert(0, backend);
+        config.hash_groups.push(0);
+        pool.reconfigure(&config);
+        let lease = pool.acquire_for(&[false; 2], peer).unwrap();
+        assert_eq!(lease.backend.address, config.backends[1].address);
+    }
+
     #[test]
     fn weighted_distribution_and_ineligible_reset() {
         let mut rr = WeightedRoundRobin::new(3);
