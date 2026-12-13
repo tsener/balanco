@@ -28,19 +28,19 @@ Optional local GeoIP and first-request HTTP/WebSocket metadata steer regional ba
 The multi-architecture image supports Linux AMD64 and ARM64, including AWS Graviton. Docker selects the matching image automatically. Both variants contain statically linked executables and run as a non-root user:
 
 ```sh
-docker pull ghcr.io/tsener/balanco:v0.1.5
-docker run --rm ghcr.io/tsener/balanco:v0.1.5 --version
+docker pull ghcr.io/tsener/balanco:v0.1.6
+docker run --rm ghcr.io/tsener/balanco:v0.1.6 --version
 ```
 
 To serve traffic, mount your configuration and certificates, provide a writable runtime directory, and publish the configured listener port. See the [container and Kubernetes deployment guide](deploy/README.md), or use the [Ingress controller bundle](deploy/ingress.md) for resource reconciliation. Ingress support requires a build after v0.1.1.
 
 ### Linux binary
 
-Download [v0.1.5](https://github.com/tsener/balanco/releases/tag/v0.1.5) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
+Download [v0.1.6](https://github.com/tsener/balanco/releases/tag/v0.1.6) for Linux AMD64 or ARM64. Each archive includes `balanco`, `balanco-controller` and the license; no Rust runtime or shared libraries are required. Download the corresponding source archive too, then verify the downloaded archives before extracting (the other architecture is skipped):
 
 ```sh
 arch=amd64 # Use arm64 for Graviton or other ARM64 Linux hosts.
-release_url=https://github.com/tsener/balanco/releases/download/v0.1.5
+release_url=https://github.com/tsener/balanco/releases/download/v0.1.6
 curl -fLO "$release_url/balanco-linux-$arch-musl.tar.gz"
 curl -fLO "$release_url/balanco-source.tar.gz"
 curl -fLO "$release_url/SHA256SUMS"
@@ -86,6 +86,7 @@ Start with [TCP](examples/tcp.json), [two-leg mTLS](examples/mtls.json), [HTTP h
 - [Deployment and UML diagrams](docs/diagrams.md)
 - [External weight decisions and routing API](docs/routing-api.md)
 - [Jev/Laya routing controller](docs/routing-controller.md)
+- [Shadow scaling pilot](examples/forecast-pilot/README.md)
 
 **Status:** early software, not a production-capacity guarantee. TLS 1.2/1.3 only; no TLS 1.0/1.1, HTTP/2/3, OCSP stapling, embedded ACME client or dynamic plugin loader. HTTP hooks act on headers, not WebSocket payloads. CI builds and runs Linux AMD64/ARM64 binaries and containers on native runners. Ingress reconciliation is namespace-scoped; Gateway API and Ingress status publication are not implemented.
 

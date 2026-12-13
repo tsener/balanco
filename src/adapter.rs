@@ -50,6 +50,7 @@ pub struct Config {
     pub management: Endpoint,
     pub model: Endpoint,
     pub model_id: Option<String>,
+    pub forecast_snapshot: Option<std::path::PathBuf>,
     pub policies: BTreeMap<String, Policy>,
     pub interval_ms: u64,
     pub timeout_ms: u64,
@@ -109,6 +110,55 @@ impl Config {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct ShadowForecast {
+    observed_at: u64,
+    valid_until: u64,
+    target_at: u64,
+    active_connections: f64,
+    forecast_active_connections: f64,
+    reactive_replicas: u64,
+    forecast_replicas: u64,
+}
+
+fn read_forecast(path: &std::path::Path, now: u64) -> Option<ShadowForecast> {
+    const LIMIT: usize = 8192;
+    #[derive(Deserialize)]
+    struct Snapshot {
+        mode: String,
+        status: String,
+        forecast: Option<ShadowForecast>,
+    }
+
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > LIMIT {
+        return None;
+    }
+    let snapshot: Snapshot = serde_json::from_slice(&bytes).ok()?;
+    let forecast = snapshot.forecast?;
+    if snapshot.mode != "shadow"
+        || snapshot.status != "ready"
+        || forecast.observed_at > now
+        || forecast.valid_until <= now
+        || forecast.target_at <= now
+        || forecast.active_connections < 0.0
+        || forecast.forecast_active_connections < 0.0
+        || forecast.reactive_replicas == 0
+        || forecast.forecast_replicas == 0
+    {
+        return None;
+    }
+    Some(forecast)
 }
 
 struct Payload(Option<Bytes>);
@@ -362,10 +412,14 @@ impl Controller {
             .as_array()
             .ok_or("missing backend telemetry")?;
         let backends:Vec<_>=channels.iter().map(|c|json!({"address":c["address"],"active":c["active"],"enabled":c["enabled"],"cooling_down":c["cooling_down"],"region":c["region"]})).collect();
-        let request = Self::question(
-            config,
-            json!({"observation":observation,"generation":generation,"backend_generation":backend_generation,"backends":backends}),
-        );
+        let mut state = json!({"observation":observation,"generation":generation,"backend_generation":backend_generation,"backends":backends});
+        if let Some(path) = &config.forecast_snapshot {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            if let Some(forecast) = read_forecast(path, now) {
+                state["shadow_forecast"] = serde_json::to_value(forecast)?;
+            }
+        }
+        let request = Self::question(config, state);
         let answer = model
             .json(hyper::Method::POST, "/v1/systemone", Some(&request))
             .await?;

@@ -33,3 +33,9 @@ Consecutive identical choices provide configurable hysteresis. `interval_ms` is 
 Bodies are bounded to 64 KiB and policy publications fit Balanco's 16 KiB limit. Timeouts, malformed responses, unknown choices, certificate failures and generation conflicts retain the current proxy snapshot until its explicit expiry behavior applies. Existing sessions are unaffected. Run a single controller per management endpoint; generation checks prevent lost writes but do not elect a leader. Publish separately to each instance when sharing a data listener.
 
 The controller does not install or reconfigure a model service, download models or GeoIP data, or send client payloads/headers for inference. Backend addresses, regions, active counts, enabled/cooldown flags and policy generations are disclosed to the configured model endpoint. Verbose policy snapshots and byte counters are omitted to preserve model context for load information. Weight changes use approved templates rather than interpolated scores; weighted rendezvous affinity remains a separate follow-up.
+
+The [shadow forecasting pilot](../examples/forecast-pilot/README.md) can provide
+an optional `forecast_snapshot` path. The controller adds a fresh forecast to
+`state.shadow_forecast` in the same typed routing request. The snapshot contains
+occupancy and proposed capacity for the pilot workload. The controller still
+applies only the approved routing templates.
