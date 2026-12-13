@@ -19,8 +19,7 @@ prometheus --config.file=examples/forecast-pilot/prometheus.yml \
 
 python3 examples/forecast-pilot/forecast.py --workload device-pilot \
   --ca ca.pem --cert monitor.pem --key monitor.key \
-  --capacity 100 --step 30 --horizon 3 \
-  --snapshot /path/to/private/forecast.json
+  --capacity 100 --step 30 --horizon 3
 
 curl -fsS http://127.0.0.1:9810/v1/forecast
 ```
@@ -61,9 +60,10 @@ or workload. Run one collector per file.
 ## Jev/Laya routing and API
 
 The same local `GET /v1/forecast` serves both sources. To give Jev/Laya
-the forecast, set `"forecast_snapshot"` in the
-[controller config](../controller.json) to the absolute path passed to
-`--snapshot`. Run the controller under the snapshot owner's account.
+the forecast, run the collector from a private working directory with
+`--snapshot`. It writes `forecast.json` in that directory. Set
+`"forecast_snapshot"` in the [controller config](../controller.json) to
+that file's absolute path. Run the controller under the snapshot owner's account.
 The controller adds fresh numeric fields to `state.shadow_forecast` in
 the existing typed routing request. Stale, missing or malformed snapshots
 are omitted. Jev and Laya still choose among the configured routing

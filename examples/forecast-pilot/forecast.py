@@ -208,15 +208,13 @@ def report(args, history, now):
     }
 
 
-def write_snapshot(path, payload):
-    if path is None:
-        return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+def write_snapshot(payload):
+    with tempfile.NamedTemporaryFile(dir=".", delete=False) as output:
         temporary = Path(output.name)
         try:
             output.write(payload)
             output.close()
-            os.replace(temporary, path)
+            os.replace(temporary, "forecast.json")
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -285,7 +283,8 @@ def serve(args):
                     print(f"forecast input unavailable: {error}", flush=True)
                 result = report(args, history, time.time())
                 state["forecast"] = result
-                write_snapshot(args.snapshot, json.dumps(result, allow_nan=False).encode())
+                if args.snapshot:
+                    write_snapshot(json.dumps(result, allow_nan=False).encode())
                 time.sleep(max(0, slot + args.step - time.time()))
         finally:
             server.shutdown()
@@ -301,7 +300,7 @@ def main():
     parser.add_argument("--cert")
     parser.add_argument("--key")
     parser.add_argument("--port", type=int, default=9810)
-    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--snapshot", action="store_true", help="publish forecast.json in the working directory")
     parser.add_argument("--rrd", type=Path, default=Path("forecast.rrd"))
     parser.add_argument("--step", type=int, default=30)
     parser.add_argument("--horizon", type=int, default=3, help="steps until replicas would be ready")
