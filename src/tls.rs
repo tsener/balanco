@@ -34,13 +34,22 @@ pub struct TlsCapabilities {
 
 fn tls_capabilities() -> TlsCapabilities {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let mut key_exchange: Vec<_> = provider
+        .kx_groups
+        .iter()
+        .filter_map(|group| group.name().as_str().map(str::to_owned))
+        .collect();
+    let mlkem = rustls::crypto::aws_lc_rs::kx_group::MLKEM768
+        .name()
+        .as_str()
+        .expect("MLKEM768 has a registered TLS group name")
+        .to_owned();
+    if !key_exchange.contains(&mlkem) {
+        key_exchange.push(mlkem);
+    }
     TlsCapabilities {
         backend: "aws-lc-rs",
-        key_exchange: provider
-            .kx_groups
-            .iter()
-            .filter_map(|group| group.name().as_str().map(str::to_owned))
-            .collect(),
+        key_exchange,
         signature_schemes: provider
             .signature_verification_algorithms
             .supported_schemes()
